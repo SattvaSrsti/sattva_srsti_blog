@@ -28,31 +28,36 @@ function decryptAes256Cbc(cipherBase64, base64Key, base64Iv) {
 }
 
 /**
- * OpenAI API key from Firestore admin/dummy.oKey (encrypted with b + iv).
- * No environment secrets — same pattern as sattva/functions getOpenAiApiKey.
+ * OpenAI API key: admin_secrets/keys.oKey (admin-only in rules), falling back
+ * to the legacy admin/dummy.oKey. Encrypted with b + iv; admin_secrets/keys
+ * may carry its own b and iv, else those from admin/dummy are used.
+ * admin/dummy is readable by every signed-in app user, so secrets move out.
  */
 async function getOpenAiApiKeyFromFirestore() {
   if (cachedOpenAiKey) {
     return cachedOpenAiKey;
   }
 
-  const snapshot = await firestore().collection('admin').doc('dummy').get();
-  if (!snapshot.exists) {
-    throw new Error('admin/dummy document not found in Firestore');
-  }
-
-  const data = snapshot.data() || {};
+  const db = firestore();
+  const [legacySnap, secretsSnap] = await Promise.all([
+    db.collection('admin').doc('dummy').get(),
+    db.collection('admin_secrets').doc('keys').get(),
+  ]);
+  const data = {
+    ...(legacySnap.exists ? legacySnap.data() : {}),
+    ...(secretsSnap.exists ? secretsSnap.data() : {}),
+  };
   const baseKey = data.b;
   const ivKey = data.iv;
   const encryptedOpenAiKey = data.oKey;
 
   if (!baseKey || !ivKey || !encryptedOpenAiKey) {
-    throw new Error('admin/dummy must contain b, iv, and oKey');
+    throw new Error('admin_secrets/keys (or admin/dummy) must contain b, iv, and oKey');
   }
 
   const apiKey = decryptAes256Cbc(encryptedOpenAiKey, baseKey, ivKey);
   if (!apiKey) {
-    throw new Error('Could not decrypt oKey from admin/dummy');
+    throw new Error('Could not decrypt oKey');
   }
 
   cachedOpenAiKey = apiKey;
