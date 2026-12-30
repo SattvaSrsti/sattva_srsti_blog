@@ -72,8 +72,13 @@ def from_fs(value: dict) -> Any:
 
 
 def read_doc(path: str) -> dict:
+    from run_blog_pipeline import firestore_read_token  # noqa: WPS433
+
     url = f"{FS_BASE}/{path}"
     req = urllib.request.Request(url, method="GET")
+    token = firestore_read_token()
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=60) as resp:
         raw = json.loads(resp.read().decode("utf-8"))
     return {k: from_fs(v) for k, v in (raw.get("fields") or {}).items()}

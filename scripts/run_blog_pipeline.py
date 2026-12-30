@@ -24,6 +24,8 @@ import argparse
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -76,6 +78,7 @@ APP_BASE = os.environ.get("APP_RECIPE_BASE", "https://sattvasrsti.com/recipe")
 BLOG_PUBLIC_BASE = os.environ.get("BLOG_PUBLIC_BASE", "https://sattvasrsti.blog")
 
 _FS_TOKEN_CACHE: str | None = None
+_FS_READ_TOKEN_CACHE: str | None = None
 _SA_PATH_CACHE: Path | None = None
 
 
@@ -134,10 +137,43 @@ def _firestore_bearer_token() -> str | None:
     return None
 
 
+def firestore_read_token() -> str | None:
+    """Token for reading the recipe database, which needs a sign-in.
+
+    Uses the configured token or service account, else this computer's own
+    `gcloud` sign-in. For reads only; writes still need the configured one.
+    """
+    global _FS_READ_TOKEN_CACHE
+    token = _firestore_bearer_token() or _FS_READ_TOKEN_CACHE
+    if token:
+        return token
+    gcloud = shutil.which("gcloud")
+    if not gcloud:
+        print("WARN no Firestore sign-in: set GOOGLE_APPLICATION_CREDENTIALS or run `gcloud auth login`")
+        return None
+    try:
+        done = subprocess.run(
+            [gcloud, "auth", "print-access-token"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+    except subprocess.TimeoutExpired:
+        print("WARN gcloud took too long to answer; try again")
+        return None
+    if done.returncode != 0:
+        print("WARN gcloud sign-in failed: run `gcloud auth login`")
+        return None
+    _FS_READ_TOKEN_CACHE = done.stdout.strip()
+    return _FS_READ_TOKEN_CACHE
+
+
 def _http_json(method: str, url: str, payload: dict | None = None):
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     headers = {"Content-Type": "application/json"}
-    token = _firestore_bearer_token()
+    is_read = method == "GET" or url.endswith(":runQuery")
+    token = firestore_read_token() if is_read else _firestore_bearer_token()
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(
